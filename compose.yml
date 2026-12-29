@@ -1,0 +1,87 @@
+# A small Hadoop + Hive cluster. Every service is one container, except datanode and
+# nodemanager, which can scale:
+#
+#   docker compose up -d --wait --scale datanode=3 --scale nodemanager=2
+#
+# Images come from ghcr.io; add --build to build them from ./images instead.
+
+name: docker-hadoop
+
+x-build: &build
+  context: ./images
+
+x-hadoop: &hadoop
+  env_file: config/hadoop.env
+
+x-hive: &hive
+  env_file: [config/hadoop.env, config/hive.env]
+
+services:
+  namenode:
+    <<: *hadoop
+    image: ghcr.io/timveil/docker-hadoop/namenode:${TAG:-latest}
+    build: { <<: *build, target: namenode }
+    hostname: namenode
+    ports: ["9870:9870"]
+
+  datanode:
+    <<: *hadoop
+    image: ghcr.io/timveil/docker-hadoop/datanode:${TAG:-latest}
+    build: { <<: *build, target: datanode }
+    # Started, not healthy: the NameNode only becomes healthy (leaves safe mode) once DataNodes report in.
+    depends_on:
+      namenode: { condition: service_started }
+
+  resourcemanager:
+    <<: *hadoop
+    image: ghcr.io/timveil/docker-hadoop/resourcemanager:${TAG:-latest}
+    build: { <<: *build, target: resourcemanager }
+    hostname: resourcemanager
+    ports: ["8088:8088"]
+    depends_on:
+      namenode: { condition: service_healthy }
+
+  nodemanager:
+    <<: *hadoop
+    image: ghcr.io/timveil/docker-hadoop/nodemanager:${TAG:-latest}
+    build: { <<: *build, target: nodemanager }
+    depends_on:
+      resourcemanager: { condition: service_healthy }
+
+  historyserver:
+    <<: *hadoop
+    image: ghcr.io/timveil/docker-hadoop/historyserver:${TAG:-latest}
+    build: { <<: *build, target: historyserver }
+    hostname: historyserver
+    ports: ["19888:19888"]
+    depends_on:
+      namenode: { condition: service_healthy }
+
+  metastore-db:
+    image: postgres:17
+    environment:
+      POSTGRES_USER: hive
+      POSTGRES_PASSWORD: hive
+      POSTGRES_DB: metastore
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "hive", "-d", "metastore"]
+      interval: 5s
+
+  metastore:
+    <<: *hive
+    image: ghcr.io/timveil/docker-hadoop/metastore:${TAG:-latest}
+    build: { <<: *build, target: metastore }
+    hostname: metastore
+    depends_on:
+      metastore-db: { condition: service_healthy }
+      namenode: { condition: service_healthy }
+
+  hiveserver2:
+    <<: *hive
+    image: ghcr.io/timveil/docker-hadoop/hiveserver2:${TAG:-latest}
+    build: { <<: *build, target: hiveserver2 }
+    hostname: hiveserver2
+    ports: ["10000:10000", "10002:10002"]
+    depends_on:
+      metastore: { condition: service_healthy }
+      nodemanager: { condition: service_healthy }

@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="UTF-8" standalone="no"?>
+<?xml-stylesheet type="text/xsl" href="configuration.xsl"?>
+<!-- Lets a plain `hive` or `beeline` inside the cluster connect without a JDBC URL. -->
+<configuration>
+    <property>
+        <name>beeline.hs2.jdbc.url.cluster</name>
+        <value>jdbc:hive2://hiveserver2:10000</value>
+    </property>
+    <property>
+        <name>beeline.hs2.jdbc.url.default</name>
+        <value>cluster</value>
+    </property>
+</configuration>

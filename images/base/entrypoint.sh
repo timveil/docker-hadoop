@@ -1,104 +1,64 @@
-#!/bin/bash
+#!/usr/bin/env bash
+# Writes environment variables into Hadoop and Hive XML config files, then runs the container's command.
+#
+#   HDFS_CONF_dfs_replication=1   becomes   dfs.replication=1   in hdfs-site.xml
+#
+# After the prefix: ___ becomes '-', __ becomes '_', and _ becomes '.'
+set -euo pipefail
 
-function addProperty() {
-    local path=$1
-    local name=$2
-    local value=$3
-
-    if [[ -f ${path} ]]; then
-        local entry="<property><name>$name</name><value>${value}</value></property>"
-        local escapedEntry=$(echo ${entry} | sed 's/\//\\\//g')
-
-        sed -i "/<\/configuration>/ s/.*/${escapedEntry}\n&/" ${path}
-
-        echo "Added property ${name}=${value} to the file '${path}'."
-    else
-        echo "Unable to add property ${name}=${value}. The file '${path}' in not found."
-    fi
+xml_escape() {
+  local s=$1
+  s=${s//&/&amp;}
+  s=${s//</&lt;}
+  s=${s//>/&gt;}
+  printf '%s' "$s"
 }
 
-function configure() {
-    local path=$1
-    local module=$2
-    local envPrefix=$3
-
-    if [[ -f ${path} ]]; then
-
-        echo "Configuring $module"
-
-        for c in `printenv | perl -sne 'print "$1 " if m/^${envPrefix}_(.+?)=.*/' -- -envPrefix=${envPrefix}`; do
-            local name=`echo ${c} | perl -pe 's/___/-/g; s/__/_/g; s/_/./g'`
-            local var="${envPrefix}_${c}"
-            local value=${!var}
-
-            echo " - Setting $name=$value"
-            addProperty ${path} ${name} "$value"
-
-            echo " - Un-setting ${var}"
-            unset ${var}
-        done
-
-    else
-        echo "Unable to configure module ${module}. The file '${path}' in not found."
-    fi
+property_name() {
+  local n=${1//___/-}
+  n=${n//__/$'\x01'}
+  n=${n//_/.}
+  printf '%s' "${n//$'\x01'/_}"
 }
 
-configure ${HADOOP_CONF_DIR}/core-site.xml core CORE_CONF
-configure ${HADOOP_CONF_DIR}/hdfs-site.xml hdfs HDFS_CONF
-configure ${HADOOP_CONF_DIR}/yarn-site.xml yarn YARN_CONF
-configure ${HADOOP_CONF_DIR}/httpfs-site.xml httpfs HTTPFS_CONF
-configure ${HADOOP_CONF_DIR}/kms-site.xml kms KMS_CONF
-configure ${HADOOP_CONF_DIR}/mapred-site.xml mapred MAPRED_CONF
-configure ${HIVE_CONF_DIR}/hive-site.xml hive HIVE_SITE_CONF
-configure ${HIVE_CONF_DIR}/metastore-site.xml metastore METASTORE_SITE_CONF
-configure ${METASTORE_HOME}/conf/metastore-site.xml metastore METASTORE_STANDALONE_CONF
+configure() {
+  local file=$1 prefix=$2
+  local vars=() var
+  for var in $(compgen -e); do
+    [[ $var == "${prefix}_"* ]] && vars+=("$var")
+  done
+  (( ${#vars[@]} )) || return 0
+  [[ -f $file ]] || { echo "entrypoint: ${prefix}_* is set but $file does not exist" >&2; exit 1; }
 
-#addProperty ${HADOOP_CONF_DIR}/hdfs-site.xml dfs.namenode.rpc-bind-host 0.0.0.0
-#addProperty ${HADOOP_CONF_DIR}/hdfs-site.xml dfs.namenode.servicerpc-bind-host 0.0.0.0
-#addProperty ${HADOOP_CONF_DIR}/hdfs-site.xml dfs.namenode.http-bind-host 0.0.0.0
-#addProperty ${HADOOP_CONF_DIR}/hdfs-site.xml dfs.namenode.https-bind-host 0.0.0.0
-#addProperty ${HADOOP_CONF_DIR}/hdfs-site.xml dfs.client.use.datanode.hostname true
-#addProperty ${HADOOP_CONF_DIR}/hdfs-site.xml dfs.datanode.use.datanode.hostname true
-#addProperty ${HADOOP_CONF_DIR}/yarn-site.xml yarn.resourcemanager.bind-host 0.0.0.0
-#addProperty ${HADOOP_CONF_DIR}/yarn-site.xml yarn.nodemanager.bind-host 0.0.0.0
-#addProperty ${HADOOP_CONF_DIR}/yarn-site.xml yarn.timeline-service.bind-host 0.0.0.0
-#addProperty ${HADOOP_CONF_DIR}/mapred-site.xml yarn.nodemanager.bind-host 0.0.0.0
+  # Always start from the file as the image shipped it, so restarting a container never duplicates properties.
+  [[ -f $file.orig ]] || cp "$file" "$file.orig"
 
+  local properties="" name shown
+  for var in "${vars[@]}"; do
+    name=$(property_name "${var#"${prefix}_"}")
+    shown=${!var}
+    [[ ${name,,} == *password* ]] && shown='********'
+    echo "entrypoint: $(basename "$file"): $name=$shown"
+    properties+="  <property><name>${name}</name><value>$(xml_escape "${!var}")</value></property>"$'\n'
+    unset "$var"
+  done
 
-function waitForService() {
-
-    local servicePort=$1
-    local service=${servicePort%%:*}
-    local port=${servicePort#*:}
-    local retrySeconds=5
-    local max_try=100
-    let i=1
-
-    nc -z ${service} ${port}
-    result=$?
-
-    until [[ ${result} -eq 0 ]]; do
-
-        echo "[$i/$max_try] ${service}:${port} is not available yet"
-
-        if (( $i == $max_try )); then
-            echo "[$i/$max_try] ${service}:${port} is still not available; giving up after ${max_try} tries. :/"
-            exit 1
-        fi
-
-        let "i++"
-        sleep ${retrySeconds}
-
-        nc -z ${service} ${port}
-        result=$?
-    done
-
-    echo "[$i/$max_try] $service:${port} is available."
+  local line out=""
+  while IFS= read -r line || [[ -n $line ]]; do
+    [[ $line == *"</configuration>"* ]] && out+=$properties
+    out+="$line"$'\n'
+  done < "$file.orig"
+  printf '%s' "$out" > "$file"
 }
 
-for i in ${SERVICE_PRECONDITION[@]}
-do
-    waitForService ${i}
-done
+configure "$HADOOP_CONF_DIR/core-site.xml" CORE_CONF
+configure "$HADOOP_CONF_DIR/hdfs-site.xml" HDFS_CONF
+configure "$HADOOP_CONF_DIR/yarn-site.xml" YARN_CONF
+configure "$HADOOP_CONF_DIR/mapred-site.xml" MAPRED_CONF
+configure "$HADOOP_CONF_DIR/httpfs-site.xml" HTTPFS_CONF
+configure "$HADOOP_CONF_DIR/kms-site.xml" KMS_CONF
+if [[ -n ${HIVE_CONF_DIR:-} ]]; then
+  configure "$HIVE_CONF_DIR/hive-site.xml" HIVE_SITE_CONF
+fi
 
-exec $@
+exec "$@"
