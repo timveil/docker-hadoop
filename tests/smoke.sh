@@ -70,10 +70,16 @@ expect "struct field"   "$(beeline -e "SELECT male_0_4.num FROM struct_test WHER
 expect "latest date"    "$(beeline -e "SELECT max(col_date) FROM date_time_test")" "$(cut -d, -f1 images/hive/test-data/date-time-test.csv | sort | tail -1)"
 
 step "the hive CLI works inside the hiveserver2 container (issue #7)"
-# No JDBC URL or user on purpose: beeline-site.xml and beeline-hs2-connection.xml supply them.
-tables=$(on -e HADOOP_CLIENT_OPTS=-Dorg.jline.terminal.provider=dumb hiveserver2 \
-  hive --silent=true --showHeader=false --outputformat=tsv2 -e "SHOW TABLES" < /dev/null 2>/dev/null | sort | tr '\n' ' ')
+# No JDBC URL or credentials on purpose: beeline-site.xml and beeline-hs2-connection.xml supply them.
+cli_output=$(on -e HADOOP_CLIENT_OPTS=-Dorg.jline.terminal.provider=dumb hiveserver2 \
+  hive --silent=true --showHeader=false --outputformat=tsv2 -e "SHOW TABLES" < /dev/null 2>&1)
+if grep -qE 'Enter (username|password)' <<< "$cli_output"; then fail "the hive CLI prompted for credentials"; fi
+tables=$(grep -E '^[a-z_]+$' <<< "$cli_output" | sort | tr '\n' ' ')
 expect "tables seen by hive CLI" "$tables" "array_test data_type_test date_time_test map_test struct_test "
+
+step "no SLF4J multiple-binding warnings"
+slf4j=$( { docker compose logs metastore hiveserver2; on hiveserver2 hdfs dfs -ls /; } 2>&1 | grep -c 'SLF4J' || true)
+expect "SLF4J lines in Hive logs and hdfs commands" "$slf4j" "0"
 
 step "the cluster keeps its data across stop and start"
 docker compose stop > /dev/null 2>&1

@@ -1,6 +1,8 @@
 <?xml version="1.0" encoding="UTF-8" standalone="no"?>
 <?xml-stylesheet type="text/xsl" href="configuration.xsl"?>
-<!-- The user for beeline's default connection, so it doesn't stop to ask for one. -->
+<!-- Credentials for beeline's default connection, so it never stops to ask for them.
+     HiveServer2 here does no authentication, so the password is a placeholder: beeline
+     treats an empty one as missing and prompts for it. -->
 <configuration>
     <property>
         <name>beeline.hs2.connection.user</name>
@@ -8,6 +10,6 @@
     </property>
     <property>
         <name>beeline.hs2.connection.password</name>
-        <value></value>
+        <value>unused</value>
     </property>
 </configuration>
